@@ -347,15 +347,24 @@ const MESES_NOMBRE = ['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','
 /* ===================== GITHUB API ===================== */
 async function ghGetPublic() {
   const url = `https://raw.githubusercontent.com/${OWNER}/${REPO}/main/${DATA_PATH}?t=${Date.now()}`;
-  const res = await fetch(url);
-  if (!res.ok) return null;
-  return await res.json();
+  let motivo = '';
+  try {
+    const res = await fetch(url, { cache: 'no-store' });
+    if (res.ok) return await res.json();
+    motivo = 'raw ' + res.status;
+  } catch (e) { motivo = 'raw ' + e.message; }
+  // Respaldo: API de GitHub sin token, pidiendo el contenido crudo (sirve para archivos >1MB)
+  const api = `https://api.github.com/repos/${OWNER}/${REPO}/contents/${DATA_PATH}`;
+  const r2 = await fetch(api, { headers: { Accept: 'application/vnd.github.raw+json' }, cache: 'no-store' });
+  if (r2.ok) return JSON.parse(await r2.text());
+  throw new Error('No se pudo leer data.json (' + motivo + ' / api ' + r2.status + ')');
 }
 async function ghGetWithSha() {
   const url = `https://api.github.com/repos/${OWNER}/${REPO}/contents/${DATA_PATH}`;
   const headers = ghToken ? { Authorization: `token ${ghToken}` } : {};
-  const res = await fetch(url, { headers });
-  if (res.status === 404) return { json: { meses: {} }, sha: null };
+  const res = await fetch(url, { headers, cache: 'no-store' });
+  if (res.status === 404) throw new Error('GitHub respondió 404: data.json no existe o el token no tiene acceso al repo ' + OWNER + '/' + REPO + '.');
+  if (res.status === 401) throw new Error('Token inválido o expirado (401).');
   if (!res.ok) throw new Error('No se pudo leer el archivo (revisa el token/repo).');
   const j = await res.json();
   let content = (j.content || '').replace(/\n/g,'');
@@ -363,7 +372,7 @@ async function ghGetWithSha() {
     return { json: JSON.parse(decodeURIComponent(escape(atob(content)))), sha: j.sha };
   }
   // Archivos >1MB: la API devuelve 'content' vacío. Se pide el contenido crudo (soporta hasta 100MB).
-  const resRaw = await fetch(url, { headers: { ...headers, Accept: 'application/vnd.github.raw+json' } });
+  const resRaw = await fetch(url, { headers: { ...headers, Accept: 'application/vnd.github.raw+json' }, cache: 'no-store' });
   if (!resRaw.ok) throw new Error('No se pudo leer data.json (archivo grande): ' + resRaw.status);
   return { json: JSON.parse(await resRaw.text()), sha: j.sha };
 }
@@ -385,7 +394,9 @@ async function ghPut(newData, sha) {
   }
   return await res.json();
 }
+let DATA_LOAD_FAILED = false;
 async function saveData() {
+  if (DATA_LOAD_FAILED || !DATA_SHA) throw new Error('Los datos no se cargaron correctamente; recarga la página e ingresa de nuevo antes de guardar (evita sobrescribir data.json con datos vacíos).');
   setSync('Guardando…');
   try {
     const result = await ghPut(DATA, DATA_SHA);
@@ -963,8 +974,12 @@ document.getElementById('btn-login').addEventListener('click', async () => {
   statusEl.className = 'status-line';
   try {
     const r = await ghGetWithSha();
+    const nPrev = Object.keys((DATA && DATA.meses) || {}).length;
+    const nNuevo = Object.keys((r.json && r.json.meses) || {}).length;
+    if (nPrev > 0 && nNuevo === 0) throw new Error('GitHub devolvió data.json sin meses (había ' + nPrev + ' visibles). No se reemplazaron los datos.');
     DATA = r.json && r.json.meses ? r.json : { meses: {} };
     DATA_SHA = r.sha;
+    DATA_LOAD_FAILED = false;
     statusEl.textContent = '';
     renderAdminAuth();
     renderPedidoMensual();
@@ -1320,12 +1335,15 @@ async function init() {
       DATA_SHA = r.sha;
     } else {
       const pub = await ghGetPublic();
-      DATA = pub && pub.meses ? pub : { meses: {} };
+      if (!pub || !pub.meses) throw new Error('data.json sin estructura válida');
+      DATA = pub;
     }
     setSync('Actualizado ✓');
   } catch (e) {
-    setSync('Sin conexión a GitHub');
+    setSync('No se pudo cargar los datos');
     DATA = { meses: {} };
+    DATA_LOAD_FAILED = true;
+    showToast('No se pudieron cargar los datos: ' + e.message, 'err');
   }
   renderAdminAuth();
   renderPedidoMensual();
