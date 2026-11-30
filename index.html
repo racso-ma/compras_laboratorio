@@ -358,14 +358,20 @@ async function ghGetWithSha() {
   if (res.status === 404) return { json: { meses: {} }, sha: null };
   if (!res.ok) throw new Error('No se pudo leer el archivo (revisa el token/repo).');
   const j = await res.json();
-  const content = decodeURIComponent(escape(atob(j.content.replace(/\n/g,''))));
-  return { json: JSON.parse(content), sha: j.sha };
+  let content = (j.content || '').replace(/\n/g,'');
+  if (content && j.encoding === 'base64') {
+    return { json: JSON.parse(decodeURIComponent(escape(atob(content)))), sha: j.sha };
+  }
+  // Archivos >1MB: la API devuelve 'content' vacío. Se pide el contenido crudo (soporta hasta 100MB).
+  const resRaw = await fetch(url, { headers: { ...headers, Accept: 'application/vnd.github.raw+json' } });
+  if (!resRaw.ok) throw new Error('No se pudo leer data.json (archivo grande): ' + resRaw.status);
+  return { json: JSON.parse(await resRaw.text()), sha: j.sha };
 }
 async function ghPut(newData, sha) {
   const url = `https://api.github.com/repos/${OWNER}/${REPO}/contents/${DATA_PATH}`;
   const body = {
     message: `Actualiza data.json — ${new Date().toISOString()}`,
-    content: btoa(unescape(encodeURIComponent(JSON.stringify(newData, null, 2)))),
+    content: btoa(unescape(encodeURIComponent(JSON.stringify(newData)))),
     sha: sha || undefined
   };
   const res = await fetch(url, {
